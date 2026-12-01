@@ -30,5 +30,5 @@ A security advisor check on 25 November 2026 returned no error-level row-policy 
 ## Out of scope
 
 - Rerunning the 90-query hybrid script or the 40-row classifier inside GitHub Actions.
-- The course-completion webhook.
+- The course-completion webhook. That is `student-completion-webhook.md`.
 - Choosing a new cutoff after this file.

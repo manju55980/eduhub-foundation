@@ -20,6 +20,10 @@ Specified for Assessment 2:
 
 The first two files are applied on the remote project. The instructor submitter-name policy, the student-to-instructor promotion, and categories are local and have not been applied. Lesson completions, certificates, and notifications are on the linked database. The RAG corpus migration is applied. Do not apply further database changes without saying so first.
 
+Specified for Assessment 4, and not applied:
+
+- `supabase/migrations/20261201120000_completion_crm_events.sql` allows `email_events.kind` of `completion` and grants the service role the update and delete used by `completion-webhook`. It adds no table and no column. It is not applied. See `features/student/student-completion-webhook.md`.
+
 Specified for the additional Assessment 3 slice, and not added until that slice is implemented:
 
 - `supabase/migrations/20261102000000_assessment3_course_materials_and_review.sql` adds the content freeze, the private `course-materials` bucket, `course_materials`, and `course_reviews`. It is applied only after the categories migration, and only when applying it is asked for. See `architecture.md`.

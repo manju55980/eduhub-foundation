@@ -139,6 +139,28 @@ export function hubspotContactBody(email: string, fullName: string) {
   };
 }
 
+export const completionWebhookAttempts = 3;
+
+export function completionEventKey(enrollmentId: string) {
+  return `completion:${enrollmentId}`;
+}
+
+export function hubspotCompletionBody(email: string, fullName: string) {
+  const input = hubspotContactBody(email, fullName).inputs[0];
+  if (!input) return hubspotContactBody(email, fullName);
+  return {
+    inputs: [
+      {
+        ...input,
+        properties: {
+          ...input.properties,
+          lifecyclestage: "customer",
+        },
+      },
+    ],
+  };
+}
+
 export function emailClaimKey(send: OutboundEmail, enrollmentId: string) {
   return send === "enrolment" ? `enrolment:${enrollmentId}` : `certificate:${enrollmentId}`;
 }
@@ -204,6 +226,24 @@ export async function syncSavedEnrolment(
   }
 }
 
+export async function signSvix(secret: string, id: string, timestamp: string, payload: string) {
+  const secretBytes = decodeWebhookSecret(secret);
+  if (!secretBytes) return "";
+  const key = await crypto.subtle.importKey(
+    "raw",
+    secretBuffer(secretBytes),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`${id}.${timestamp}.${payload}`),
+  );
+  return `v1,${encodeBase64(new Uint8Array(mac))}`;
+}
+
 export async function verifySvixSignature(input: {
   secret: string;
   id: string;
@@ -250,6 +290,9 @@ export async function handleStudentEmail(
     reader: StudentDb & {
       userId: () => Promise<{ ok: true; userId: string } | { ok: false }>;
     };
+    completionWebhookUrl?: string | undefined;
+    completionWebhookSecret?: string | undefined;
+    nowMs?: number;
   },
 ) {
   if (request.method === "OPTIONS") return emptyResponse(204);
@@ -302,12 +345,32 @@ export async function handleStudentEmail(
   if (!enrollment.enrollment) {
     return jsonResponse({ ok: false, message: courseUnavailableMessage });
   }
-  const send =
-    action.action === "completion"
-      ? enrollment.enrollment.status === "completed"
-        ? "certificate"
-        : null
-      : "enrolment";
+  if (action.action === "completion" && enrollment.enrollment.status === "completed") {
+    const email = profile.profile.email.trim();
+    if (!email) return jsonResponse({ ok: true, emailed: false, synced: false });
+    const emailed = await sendClaimedEmail(
+      {
+        studentId: user.userId,
+        email,
+        enrollmentId: enrollment.enrollment.id,
+        courseTitle: enrollment.enrollment.title,
+        send: "certificate",
+        secrets: deps.secrets,
+        fetchImpl: deps.fetchImpl,
+      },
+      deps.reader,
+    );
+    const synced = await deliverCompletionWebhook({
+      enrollmentId: enrollment.enrollment.id,
+      url: deps.completionWebhookUrl,
+      secret: deps.completionWebhookSecret,
+      fetchImpl: deps.fetchImpl,
+      nowMs: deps.nowMs,
+    });
+    return jsonResponse({ ok: true, emailed, synced });
+  }
+
+  const send = action.action === "completion" ? null : "enrolment";
   const result = await syncStudent({
     studentId: user.userId,
     email: profile.profile.email,
@@ -398,6 +461,119 @@ export async function handleResendWebhook(
   return jsonResponse({ ok: true, stored: saved.stored });
 }
 
+export type CompletionContact = {
+  studentId: string;
+  email: string;
+  fullName: string;
+};
+
+export type CompletionReader = {
+  completed: (
+    enrollmentId: string,
+  ) => Promise<{ ok: true; contact: CompletionContact | null } | { ok: false }>;
+};
+
+export async function handleCompletionWebhook(
+  request: Request,
+  deps: {
+    webhookSecret: string | undefined;
+    hubspotToken: string | undefined;
+    store: OutboundStore | null;
+    reader: CompletionReader | null;
+    fetchImpl: typeof fetch;
+    nowMs?: number;
+  },
+) {
+  if (request.method === "OPTIONS") return emptyResponse(204);
+  if (request.method !== "POST") {
+    return jsonResponse({ ok: false, message: "Method not allowed." }, 405);
+  }
+  if (!deps.webhookSecret?.trim()) {
+    return jsonResponse({ ok: false, message: emailNotConfiguredMessage }, 500);
+  }
+
+  const payload = await request.text();
+  const valid = await verifySvixSignature({
+    secret: deps.webhookSecret,
+    id: request.headers.get("svix-id") ?? "",
+    timestamp: request.headers.get("svix-timestamp") ?? "",
+    signature: request.headers.get("svix-signature") ?? "",
+    payload,
+    nowMs: deps.nowMs ?? Date.now(),
+  });
+  if (!valid) return jsonResponse({ ok: false, message: webhookSignatureMessage }, 400);
+  if (!deps.store || !deps.reader) {
+    return jsonResponse({ ok: false, message: emailNotConfiguredMessage }, 500);
+  }
+
+  const event = completionFromBody(payload);
+  if (!event.ok) return jsonResponse({ ok: true, stored: false });
+  const loaded = await deps.reader.completed(event.enrollmentId);
+  if (!loaded.ok) return jsonResponse({ ok: false, message: requestFailedMessage }, 500);
+  if (!loaded.contact) return jsonResponse({ ok: true, stored: false });
+  if (!deps.hubspotToken?.trim()) {
+    return jsonResponse({ ok: false, message: emailNotConfiguredMessage }, 500);
+  }
+
+  const claim = await deps.store.claim(
+    loaded.contact.studentId,
+    completionEventKey(event.enrollmentId),
+  );
+  if (!claim.ok) return jsonResponse({ ok: false, message: requestFailedMessage }, 500);
+  if (!claim.id) return jsonResponse({ ok: true, stored: false });
+
+  const written = await writeCompletionContact(
+    loaded.contact.email,
+    loaded.contact.fullName,
+    deps.hubspotToken,
+    deps.fetchImpl,
+  );
+  if (!written.ok) {
+    await deps.store.release(claim.id);
+    return jsonResponse({ ok: false, message: requestFailedMessage }, 500);
+  }
+  const saved = await deps.store.markSent(claim.id, written.id);
+  if (!saved.ok) return jsonResponse({ ok: false, message: requestFailedMessage }, 500);
+  return jsonResponse({ ok: true, stored: true });
+}
+
+export async function deliverCompletionWebhook(input: {
+  enrollmentId: string;
+  url: string | undefined;
+  secret: string | undefined;
+  fetchImpl: typeof fetch;
+  nowMs?: number | undefined;
+}) {
+  const url = input.url?.trim() ?? "";
+  const secret = input.secret?.trim() ?? "";
+  if (!url || !secret) return false;
+  const payload = JSON.stringify({ enrollmentId: input.enrollmentId });
+  const id = completionEventKey(input.enrollmentId);
+  for (let attempt = 0; attempt < completionWebhookAttempts; attempt += 1) {
+    const timestamp = String(Math.floor((input.nowMs ?? Date.now()) / 1000));
+    const signature = await signSvix(secret, id, timestamp, payload);
+    if (!signature) return false;
+    try {
+      const response = await input.fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "svix-id": id,
+          "svix-timestamp": timestamp,
+          "svix-signature": signature,
+        },
+        body: payload,
+        signal: AbortSignal.timeout(integrationTimeoutMs),
+      });
+      if (response.ok) return true;
+      if (response.status < 500) return false;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
 export function bindStudentDb(client: EventWriteClient): StudentDb & {
   userId: (token: string) => Promise<{ ok: true; userId: string } | { ok: false }>;
 } {
@@ -477,6 +653,52 @@ export function bindDeliveryStore(client: EventWriteClient): DeliveryStore {
         .maybeSingle();
       if (result.error) return { ok: false };
       return { ok: true, stored: Boolean(rowId(result.data)) };
+    },
+  };
+}
+
+export function bindCompletionReader(client: EventWriteClient): CompletionReader {
+  return {
+    async completed(enrollmentId) {
+      const enrollment = await client
+        .from("enrollments")
+        .select("student_id, status")
+        .eq("id", enrollmentId)
+        .maybeSingle();
+      if (enrollment.error) return { ok: false };
+      const studentId = textValue(enrollment.data, "student_id");
+      const status = textValue(enrollment.data, "status");
+      if (!studentId || status !== "completed") return { ok: true, contact: null };
+      const profile = await client
+        .from("profiles")
+        .select("email, full_name")
+        .eq("id", studentId)
+        .maybeSingle();
+      if (profile.error || !profile.data) return { ok: false };
+      const email = textValue(profile.data, "email");
+      if (!email) return { ok: true, contact: null };
+      return {
+        ok: true,
+        contact: {
+          studentId,
+          email,
+          fullName: textValue(profile.data, "full_name"),
+        },
+      };
+    },
+  };
+}
+
+export function bindCompletionStore(client: EventWriteClient): OutboundStore {
+  return {
+    claim(studentId, eventKey) {
+      return claimEvent(client, studentId, eventKey, "completion");
+    },
+    markSent(id, providerEmailId) {
+      return markEventSent(client, id, providerEmailId);
+    },
+    release(id) {
+      return releaseEvent(client, id);
     },
   };
 }
@@ -563,14 +785,19 @@ async function postJson(
   }
 }
 
-async function claimEvent(client: EventWriteClient, studentId: string, eventKey: string) {
+async function claimEvent(
+  client: EventWriteClient,
+  studentId: string,
+  eventKey: string,
+  kind: "outbound" | "completion" = "outbound",
+) {
   const result = await client
     .from("email_events")
     .upsert(
       {
         event_key: eventKey,
         student_id: studentId,
-        kind: "outbound",
+        kind,
         status: "pending",
         provider_email_id: null,
       },
@@ -609,6 +836,50 @@ async function releaseEvent(client: EventWriteClient, id: string) {
   }
 }
 
+async function writeCompletionContact(
+  email: string,
+  fullName: string,
+  hubspotToken: string,
+  fetchImpl: typeof fetch,
+) {
+  for (let attempt = 0; attempt < completionWebhookAttempts; attempt += 1) {
+    const response = await postJson(
+      fetchImpl,
+      hubspotUpsertUrl,
+      hubspotToken,
+      hubspotCompletionBody(email, fullName),
+    );
+    if (!response.ok || !response.body) continue;
+    if (response.body["status"] !== "COMPLETE" || hasErrors(response.body)) continue;
+    return { ok: true as const, id: hubspotResultId(response.body) };
+  }
+  return { ok: false as const };
+}
+
+function hubspotResultId(body: Record<string, unknown>) {
+  const results = body["results"];
+  const first = Array.isArray(results) ? results[0] : null;
+  if (!first || typeof first !== "object") return "customer";
+  const id = "id" in first && typeof first.id === "string" ? first.id.trim() : "";
+  return id || "customer";
+}
+
+function completionFromBody(payload: string): { ok: true; enrollmentId: string } | { ok: false } {
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    if (!parsed || typeof parsed !== "object" || !("enrollmentId" in parsed)) return { ok: false };
+    const enrollmentId = parsed.enrollmentId;
+    if (typeof enrollmentId !== "string" || !isUuid(enrollmentId.trim())) return { ok: false };
+    return { ok: true, enrollmentId: enrollmentId.trim() };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function isUuid(value: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
 function actionFromBody(
   body: unknown,
 ):
@@ -621,11 +892,7 @@ function actionFromBody(
   if (action !== "enrolment" && action !== "completion") return { ok: false };
   if (!("courseId" in body) || typeof body.courseId !== "string") return { ok: false };
   const courseId = body.courseId.trim();
-  if (
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(courseId)
-  ) {
-    return { ok: false };
-  }
+  if (!isUuid(courseId)) return { ok: false };
   return { ok: true, action, courseId };
 }
 

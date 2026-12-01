@@ -36,7 +36,7 @@ The held-out level classifier is macro F1 1.000 on all 40 rows, in `docs/assessm
 
 ## Leave out
 
-- A course-completion webhook. Resend still records opened and failed mail only.
+- The course-completion webhook. The function is in the repo. This demo does not call it. Resend still records opened and failed mail only.
 - A fine-tuned model. The classifier is the existing Gemini and Ollama comparison.
 - A stable public tunnel URL. It changes when the tunnel restarts.
 - The Decision Log, the `assessment-4` tag, and the Dev Control Tower filing. Those are not in this demo.

@@ -33,6 +33,10 @@ Deno.serve((request) => {
     authorization,
     secrets: integrationSecretsFromEnv((name) => Deno.env.get(name)),
     fetchImpl: fetch,
+    completionWebhookUrl: supabaseUrl
+      ? `${supabaseUrl.replace(/\/$/, "")}/functions/v1/completion-webhook`
+      : undefined,
+    completionWebhookSecret: Deno.env.get("COMPLETION_WEBHOOK_SECRET"),
     reader: {
       ...db,
       userId: () => db.userId(token),

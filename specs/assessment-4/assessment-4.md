@@ -19,14 +19,14 @@ The PDF says the assigned and due dates in words and then leaves the date fields
 
 ## Where the app is now
 
-The course tutor, hybrid retrieval, the next-question difficulty change, and the eval gate have feature specs and application code. The completion webhook stays unimplemented. The status section at the end of this file is the current list.
+The course tutor, hybrid retrieval, the next-question difficulty change, the eval gate, and the completion webhook have feature specs and application code. The completion migration is not applied. The status section at the end of this file is the current list.
 
 The app already has these pieces:
 
 - The learning assistant is one `ai-agent` request: a supervisor, then a tutor, an advisor, or an enrolment specialist. The course tutor is a card on the enrolled course: a planner, a retriever, and a grader. It does not replace those three specialists.
 - Catalogue search and the course tutor merge vector search with English full-text search. The side-by-side scores are in `docs/assessment-4/hybrid-rag.md`.
 - The level classifier scores beginner, intermediate, and advanced offline. Gemini and Ollama `llama3.2` each reached macro F1 1.000 on all 40 held-out rows. The next tutor question is harder after a supported answer and easier after a partial or unsupported answer. The classifier does not write `courses.level`.
-- Resend sends enrolment and certificate mail. `resend-webhook` checks the Svix signature and records opened and failed events. HubSpot can upsert a contact. That webhook is an email delivery webhook, not a course-completion call into a CRM.
+- Resend sends enrolment and certificate mail. `resend-webhook` checks the Svix signature and records opened and failed events. `completion-webhook` checks a Svix signature and upserts one HubSpot contact per completed enrollment. That migration is not applied, so this note does not claim a live CRM write.
 - GitHub Actions runs lint, TypeScript, Vitest, `scripts/eval-gate.ts`, and the production build. The gate reads the saved reports. Sentry is initialized only when a DSN is set. Hourly AI limits are in `supabase/migrations/20261109010000_ai_request_limits.sql`. Generated `types.ts` does not list `consume_ai_request`, so this note does not claim that migration is applied.
 
 ## Assessment 4 in one line
@@ -91,7 +91,7 @@ Formalise one integration already connected, Resend or HubSpot. The example in t
 
 Evidence: a test that shows a bad signature is rejected, and a second delivery of the same event does not write a second record.
 
-`resend-webhook` already checks a Svix signature for opened and failed mail. It is not the course-completion CRM webhook this concept asks for. Do not describe that mail webhook as this concept until the completion path and the idempotency test exist.
+`completion-webhook` checks a Svix signature, claims one row per completed enrollment, and upserts the HubSpot contact. A failed HubSpot call is tried again, and a second delivery does not write a second record. The migration is local and not applied. `resend-webhook` still records opened and failed mail only.
 
 ### 5. Eval in CI, plus observability and security — 15 pts
 
@@ -161,7 +161,8 @@ The eval gate is specified in `features/student/student-eval-gate.md`. CI fails 
 
 The four-minute demo is `docs/assessment-4/demo.md`. `npm run demo:assessment-4` checks the saved trace and the score reports. It does not call a model.
 
+The completion webhook is specified in `features/student/student-completion-webhook.md`. `student-email` signs the completed enrollment and POSTs it to `completion-webhook`. The function checks the Svix signature, claims `completion:{enrollmentId}`, and upserts one HubSpot contact with lifecycle `customer`. A second delivery does not call HubSpot. HubSpot is tried three times on a delivery, and the sender tries the POST three times. The migration `supabase/migrations/20261201120000_completion_crm_events.sql` is not applied. The function is not deployed. `resend-webhook` still records opened and failed mail only.
+
 Not started:
 
-- A signature-checked, idempotent, retried webhook from course completion into the CRM.
 - The Decision Log, the `assessment-4` tag, and the Dev Control Tower filing.

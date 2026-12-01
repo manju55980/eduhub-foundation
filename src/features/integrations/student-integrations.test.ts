@@ -6,17 +6,23 @@ import { updateOwnProfile } from "@/features/auth/auth-api";
 import type { AgentReader } from "../../../supabase/functions/_shared/agent-tools.ts";
 import { handleAgent } from "../../../supabase/functions/_shared/handle-agent.ts";
 import {
+  bindCompletionStore,
   bindDeliveryStore,
   bindStudentDb,
+  completionEventKey,
   deliveryEventKey,
   emailClaimKey,
+  handleCompletionWebhook,
   handleResendWebhook,
   handleStudentEmail,
+  hubspotCompletionBody,
   hubspotContactBody,
   hubspotUpsertUrl,
   resendEmailUrl,
+  signSvix,
   syncStudent,
   webhookSignatureMessage,
+  type CompletionReader,
   type DeliveryStore,
   type EventWriteClient,
   type IntegrationSecrets,
@@ -278,6 +284,147 @@ describe("student-email requests", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ ok: true, emailed: false, synced: true });
     expect(calls).toEqual([hubspotUpsertUrl]);
+  });
+});
+
+describe("course completion webhook", () => {
+  it("writes one HubSpot contact and does not write again for the same enrollment", async () => {
+    const store = memoryStore();
+    const hubspotCalls: unknown[] = [];
+    const webhookUrl = "http://localhost/completion-webhook";
+    const reader = studentReader();
+    const fetchImpl = completionFetch(store, hubspotCalls);
+    const deps = completionDeps(reader, fetchImpl, webhookUrl);
+    const first = await handleStudentEmail(emailRequest({ action: "completion", courseId }), deps);
+    const second = await handleStudentEmail(emailRequest({ action: "completion", courseId }), deps);
+
+    expect(first.status).toBe(200);
+    expect(await first.json()).toMatchObject({ ok: true, emailed: true, synced: true });
+    expect(second.status).toBe(200);
+    expect(await second.json()).toMatchObject({ ok: true, emailed: false, synced: true });
+    expect(hubspotCalls).toEqual([hubspotCompletionBody("ada@example.com", "Ada Lovelace")]);
+    expect(store.keys()).toEqual([completionEventKey(enrollmentId)]);
+    expect(store.marked()).toBe(1);
+    expect(JSON.stringify(hubspotCalls[0])).not.toContain("phone");
+  });
+
+  it("rejects a changed body before calling HubSpot", async () => {
+    const store = memoryStore();
+    const calls: string[] = [];
+    const payload = JSON.stringify({ enrollmentId });
+    const signed = await signedCompletion(payload);
+    const response = await handleCompletionWebhook(
+      new Request(signed.url, {
+        method: "POST",
+        headers: signed.headers,
+        body: `${payload} `,
+      }),
+      {
+        webhookSecret,
+        hubspotToken: "pat-test",
+        store,
+        reader: completedReader(),
+        fetchImpl: async (input) => {
+          calls.push(String(input));
+          return jsonResponse({ status: "COMPLETE", results: [{ id: "hs-1" }] });
+        },
+        nowMs,
+      },
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ message: webhookSignatureMessage });
+    expect(calls).toEqual([]);
+    expect(store.keys()).toEqual([]);
+  });
+
+  it("retries a failed HubSpot write and drops the claim when every try fails", async () => {
+    const store = memoryStore();
+    let attempts = 0;
+    const failed = await handleCompletionWebhook(await signedCompletion(completionPayload()), {
+      webhookSecret,
+      hubspotToken: "pat-test",
+      store,
+      reader: completedReader(),
+      fetchImpl: async () => {
+        attempts += 1;
+        return new Response("no", { status: 500 });
+      },
+      nowMs,
+    });
+    expect(failed.status).toBe(500);
+    expect(attempts).toBe(3);
+    expect(store.keys()).toEqual([]);
+    expect(store.released()).toBe(1);
+
+    attempts = 0;
+    const recovered = await handleCompletionWebhook(await signedCompletion(completionPayload()), {
+      webhookSecret,
+      hubspotToken: "pat-test",
+      store,
+      reader: completedReader(),
+      fetchImpl: async () => {
+        attempts += 1;
+        if (attempts < 3) return new Response("no", { status: 500 });
+        return jsonResponse({ status: "COMPLETE", results: [{ id: "hs-1" }] });
+      },
+      nowMs,
+    });
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({ ok: true, stored: true });
+    expect(attempts).toBe(3);
+    expect(store.marked()).toBe(1);
+  });
+
+  it("does not write a contact for an enrollment that is not completed", async () => {
+    const calls: string[] = [];
+    const response = await handleCompletionWebhook(await signedCompletion(completionPayload()), {
+      webhookSecret,
+      hubspotToken: "pat-test",
+      store: memoryStore(),
+      reader: {
+        async completed() {
+          return { ok: true, contact: null };
+        },
+      },
+      fetchImpl: async (input) => {
+        calls.push(String(input));
+        return jsonResponse({ status: "COMPLETE", results: [] });
+      },
+      nowMs,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, stored: false });
+    expect(calls).toEqual([]);
+  });
+
+  it("claims a completion row with the same ignore-duplicates insert", async () => {
+    const calls: Array<{ values: Record<string, unknown>; options: unknown }> = [];
+    const client = {
+      from: () => ({
+        select: () => chain({ data: null, error: null }),
+        upsert: (values: Record<string, unknown>, options: unknown) => {
+          calls.push({ values, options });
+          return {
+            select: () => ({ maybeSingle: async () => ({ data: { id: "row-1" }, error: null }) }),
+          };
+        },
+        update: () => chain({ data: null, error: null }),
+        delete: () => chain({ data: null, error: null }),
+      }),
+    } as EventWriteClient;
+    const claimed = await bindCompletionStore(client).claim(
+      "student-1",
+      completionEventKey(enrollmentId),
+    );
+    expect(claimed).toEqual({ ok: true, id: "row-1" });
+    expect(calls[0]?.options).toEqual({ onConflict: "event_key", ignoreDuplicates: true });
+    expect(calls[0]?.values).toMatchObject({
+      event_key: completionEventKey(enrollmentId),
+      student_id: "student-1",
+      kind: "completion",
+      status: "pending",
+      provider_email_id: null,
+    });
   });
 });
 
@@ -601,20 +748,75 @@ async function signedRequest(payload: string, timestamp: string) {
   });
 }
 
-async function svixSignature(secret: string, id: string, timestamp: string, payload: string) {
-  const encoded = secret.startsWith("whsec_") ? secret.slice("whsec_".length) : secret;
-  const raw = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
-  const key = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, [
-    "sign",
-  ]);
-  const mac = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(`${id}.${timestamp}.${payload}`),
-  );
-  let binary = "";
-  for (const byte of new Uint8Array(mac)) binary += String.fromCharCode(byte);
-  return `v1,${btoa(binary)}`;
+function svixSignature(secret: string, id: string, timestamp: string, payload: string) {
+  return signSvix(secret, id, timestamp, payload);
+}
+
+function completionPayload() {
+  return JSON.stringify({ enrollmentId });
+}
+
+function completedReader(): CompletionReader {
+  return {
+    async completed() {
+      return {
+        ok: true,
+        contact: { studentId: "student-1", email: "ada@example.com", fullName: "Ada Lovelace" },
+      };
+    },
+  };
+}
+
+function completionDeps(
+  reader: StudentDb & { userId: () => Promise<{ ok: true; userId: string }> },
+  fetchImpl: typeof fetch,
+  webhookUrl: string,
+) {
+  return {
+    supabaseUrl: "http://localhost:54321",
+    publishableKey: "sb_publishable_test",
+    authorization: "Bearer a.b.c",
+    secrets,
+    fetchImpl,
+    reader,
+    completionWebhookUrl: webhookUrl,
+    completionWebhookSecret: webhookSecret,
+    nowMs,
+  };
+}
+
+function completionFetch(store: OutboundStore, hubspotCalls: unknown[]): typeof fetch {
+  return async (input, init) => {
+    const url = String(input);
+    if (url === hubspotUpsertUrl) {
+      hubspotCalls.push(JSON.parse(String(init?.body)));
+      return jsonResponse({ status: "COMPLETE", results: [{ id: "hs-1" }] });
+    }
+    if (url === "http://localhost/completion-webhook") {
+      return handleCompletionWebhook(new Request(url, init), {
+        webhookSecret,
+        hubspotToken: "pat-test",
+        store,
+        reader: completedReader(),
+        fetchImpl: completionFetch(store, hubspotCalls),
+        nowMs,
+      });
+    }
+    return jsonResponse({ id: "email-1" });
+  };
+}
+
+async function signedCompletion(payload: string) {
+  const id = completionEventKey(enrollmentId);
+  return new Request("http://localhost/completion-webhook", {
+    method: "POST",
+    headers: {
+      "svix-id": id,
+      "svix-timestamp": signedAt,
+      "svix-signature": await signSvix(webhookSecret, id, signedAt, payload),
+    },
+    body: payload,
+  });
 }
 
 function jsonResponse(body: unknown) {

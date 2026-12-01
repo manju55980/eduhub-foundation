@@ -45,6 +45,21 @@ describe("email events migration", () => {
   });
 });
 
+describe("completion crm migration", () => {
+  const completion = readMigration("20261201120000_completion_crm_events.sql");
+
+  it("allows one completion claim without adding a table", () => {
+    expect(completion).toContain("kind = 'completion'");
+    expect(completion).toContain("status in ('pending', 'sent')");
+    expect(completion).toContain(
+      "grant update (status, provider_email_id) on table public.email_events to service_role;",
+    );
+    expect(completion).toContain("grant delete on table public.email_events to service_role;");
+    expect(completion).not.toContain("create table");
+    expect(completion).not.toContain("add column");
+  });
+});
+
 describe("normalized delivery migration", () => {
   it("replaces Resend delivery statuses with the shared event names", () => {
     expect(normalized).toContain("when 'email.sent' then 'sent'");
