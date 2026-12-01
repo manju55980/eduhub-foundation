@@ -2,7 +2,7 @@
 
 Specifies the signed inbound webhook that writes one HubSpot contact for a completed enrollment. The certificate email stays on `student-email`. The certificate row and the in-app notices stay in `student-certificates-and-notifications.md`. `resend-webhook` stays the mail-delivery path and does not write this contact.
 
-This feature adds the Edge Function `completion-webhook`. It adds no table and no column. `supabase/migrations/20261201120000_completion_crm_events.sql` allows `email_events.kind` of `completion` and grants the service role the update and delete that claim uses. That migration is not applied. Do not apply it until that is asked for. Do not deploy the function until the migration is applied.
+This feature adds the Edge Function `completion-webhook`. It adds no table and no column. `supabase/migrations/20261201120000_completion_crm_events.sql` allows `email_events.kind` of `completion` and grants the service role the update and delete that claim uses. The owner reports that this migration and the function are deployed. This spec did not repeat that check.
 
 ## Who calls it
 
@@ -50,8 +50,8 @@ Authenticated users still cannot insert a `completion` row. Their insert policy 
 
 - Replacing `resend-webhook` or the certificate email.
 - A HubSpot deal, note, or custom property.
-- Applying the migration or deploying the function.
-- The Decision Log, the `assessment-4` tag, and the demo script.
+- A repeated live completion call.
+- The `assessment-4` tag and the demo script.
 
 ## Acceptance criteria
 
