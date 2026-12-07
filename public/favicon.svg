@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="EduHub">
+  <rect width="32" height="32" rx="6.4" fill="#154e37"/>
+  <g fill="#f5faf7">
+    <path d="M16 7.6 26.4 12.9 16 18.2 5.6 12.9Z"/>
+    <path d="M9.4 15.2v2.2a6.6 3.2 0 0 0 13.2 0v-2.2" fill="none" stroke="#f5faf7" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M25.2 13.2v5.4" fill="none" stroke="#f5faf7" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+</svg>
