@@ -12,14 +12,15 @@ import {
   type SuggestEnrollment,
 } from "./agent.ts";
 import {
-  defaultOllamaHost,
-  embedTextsWithOllama,
+  embedTexts,
   embeddingLiteral,
+  ollamaEmbedTimeoutMs,
   type EmbeddingTask,
 } from "./embeddings.ts";
 import { embeddingRejectedMessage, knowledgeReadMessage } from "./embeddings.ts";
 import { failedAiMessage } from "./gemini.ts";
-import { keywordQuery } from "./hybrid-search.ts";
+import { rerankWithGemini } from "./hybrid-judge.ts";
+import { hybridCandidateLimit, keywordQuery } from "./hybrid-search.ts";
 import { readToolArguments } from "./guardrails.ts";
 
 export type AgentMatch = {
@@ -154,7 +155,16 @@ async function searchCatalogue(
     ? await context.reader.retrieveHybrid(embeddingLiteral(embedded.values), keywordQuery(query))
     : await context.reader.matchKnowledge(embeddingLiteral(embedded.values));
   if (!found.ok) return { ok: false, message: found.message || knowledgeReadMessage };
-  const matches = found.matches.slice(0, 5);
+  const ranked = context.reader.retrieveHybrid
+    ? await rerankWithGemini({
+        apiKey: context.apiKey,
+        query,
+        chunks: found.matches.slice(0, hybridCandidateLimit),
+        fetchImpl: context.fetchImpl,
+      })
+    : { ok: true as const, chunks: found.matches };
+  if (!ranked.ok) return { ok: false, message: failedAiMessage };
+  const matches = ranked.chunks.slice(0, 5);
   const courseIds = matches
     .map((match) => match.courseId)
     .filter((courseId): courseId is string => Boolean(courseId));
@@ -398,14 +408,14 @@ async function suggestCourse(context: {
 async function embedQuery(
   text: string,
   taskType: EmbeddingTask,
-  context: { ollamaHost?: string; fetchImpl: typeof fetch },
+  context: { apiKey: string | undefined; fetchImpl: typeof fetch },
 ) {
-  const embedded = await embedTextsWithOllama(
+  const embedded = await embedTexts(
     {
-      host: context.ollamaHost ?? defaultOllamaHost,
+      apiKey: context.apiKey,
       texts: [text],
       taskType,
-      maxAttempts: 1,
+      timeoutMs: ollamaEmbedTimeoutMs,
     },
     context.fetchImpl,
   );

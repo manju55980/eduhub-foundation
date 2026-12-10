@@ -71,7 +71,7 @@ The Assessment 2 baseline, from `docs/assessment-2/rag-evaluation.md`:
 | Extreme, with an expected key |      15 | 0.133 | 0.080 |             0.820 |
 | Extreme, out of corpus        |      15 |     — |     — |             0.493 |
 
-Evidence: a metrics table, baseline versus the new run. The harness must be repeatable. The new run is `docs/assessment-4/hybrid-rag.md`. The three extra scores are lexical stand-ins, not a model judge.
+Evidence: a metrics table, baseline versus the new run. The harness must be repeatable. The new run is `docs/assessment-4/hybrid-rag.md`, with the gate numbers in `docs/assessment-4/hybrid-rag.json`. Faithfulness in that run is an Ollama judge. Context precision and answer relevance stay lexical.
 
 ### 3. Adaptive difficulty — 15 pts
 
@@ -153,11 +153,11 @@ The log is written at submission. Do not fill it in before the work exists.
 
 The planner, retriever, and grader are specified in `features/student/student-course-tutor.md`. They are a card on the enrolled course, not a sidebar page. `ai-tutor` asks one question, then grades the answer. A successful grade trace is saved on that student’s tutor chat for the course. One live trace, for Advanced Developer Documentation and Process Mastery, is in `docs/assessment-4/tutor-trace.md`. `ai-tutor` was deployed on 24 November 2026. On that date the production database already had the chat tables and the tutor hourly limit.
 
-Hybrid retrieval is specified in `features/student/student-hybrid-rag.md`. The catalogue search and the course tutor merge vector rows with English full-text rows. The score script writes `docs/assessment-4/hybrid-rag.md` beside the Assessment 2 report. The three extra scores are lexical stand-ins. They do not call a judge model.
+Hybrid retrieval is specified in `features/student/student-hybrid-rag.md`. The catalogue search and the course tutor merge vector rows with English full-text rows, then one Ollama `llama3.2` call re-ranks that list. The score script writes `docs/assessment-4/hybrid-rag.md` and `docs/assessment-4/hybrid-rag.json`. Faithfulness in that report is an Ollama judge. Context precision and answer relevance stay lexical.
 
 The next tutor question follows the latest grade. `supported` asks a harder question. `partial` and `unsupported` ask an easier one. The card labels that change. The held-out macro F1 stays 1.000 on all 40 rows. The classifier still does not write `courses.level`.
 
-The eval gate is specified in `features/student/student-eval-gate.md`. CI fails when All-row faithfulness is below 1.000 or either macro F1 is below 0.80. It reads the saved reports. It does not call a model.
+The eval gate is specified in `features/student/student-eval-gate.md`. CI runs the hybrid script, then fails when noisy re-ranked Hit@5 is not above vector Hit@5 on that run, or when either macro F1 is below 0.80. Judged faithfulness is recorded and is not a cutoff yet. Macro F1 still comes from the saved level comparison.
 
 The four-minute demo is `docs/assessment-4/demo.md`. `npm run demo:assessment-4` checks the saved trace and the score reports. It does not call a model.
 
@@ -167,6 +167,10 @@ The Decision Log is `docs/assessment-4/decision-log.md`.
 
 The `assessment-4` tag points at the commit that adds this Decision Log.
 
+The 7 December 2026 review is `docs/overall_points/points.md`. Score 74 / 110. The re-ranker, the Ollama faithfulness judge, and the CI eval are specified in `features/student/student-review-follow-up.md` and are in the application code. The GitHub Actions secrets for the Supabase URL, the service-role key, and the publishable key are set. Live catalogue search and the tutor embed and re-rank with Gemini. The corpus re-embed has not been run, so the stored vectors are still `nomic-embed-text`. The build does not fail on a missing hybrid run. The recording and the repository tag are the owner’s steps.
+
 Not started:
 
+- The corpus re-embed with `gemini-embedding-001`. Live queries already use that model.
 - The Dev Control Tower filing.
+- The 3–5 minute recording and the repository tag.

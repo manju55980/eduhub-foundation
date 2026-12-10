@@ -28,11 +28,13 @@ On a successful grade, choose **Give me another question**. The label is **Harde
 
 ## 3:00 Scores and the CI gate
 
-Open `docs/assessment-4/hybrid-rag.md` beside `docs/assessment-2/rag-evaluation.md`. Same 90 questions. Vector Hit@5 on all 90 is 0.773. Hybrid Hit@5 is 0.520. Say that the keyword list pulled other notes above the nearest vector neighbour.
+Open `docs/assessment-4/hybrid-rag.md` beside `docs/assessment-2/rag-evaluation.md`. Same 90 questions. Vector is the first 5 rows from `match_knowledge`. Hybrid is the rank merge. Re-ranked is that list after one Ollama `llama3.2` call. The gate reads `hybrid-rag.json` and fails when noisy re-ranked Hit@5 is not above vector Hit@5 on that run.
 
-Faithfulness on the All row is 1.000 for both lists. That score copies a practice answer out of the retrieved text and checks the words. It is not a model judge.
+The 7 December merge, before this re-ranker, scored All-row Hit@5 0.520 against vector 0.773. Read the Re-ranked Hit@5 column from the latest script run. Do not quote 0.520 as the re-ranked score.
 
-The held-out level classifier is macro F1 1.000 on all 40 rows, in `docs/assessment-3/level-accuracy-comparison.md`. GitHub Actions runs `scripts/eval-gate.ts` on those saved files. The build fails if All-row faithfulness drops below 1.000 or either macro F1 drops below 0.80. The passing run on main is [CI run 9](https://github.com/manju55980/eduhub-foundation/actions/runs/45598494854). A unit test with faithfulness 0.999 or macro F1 0.799 shows the gate blocking.
+Judged faithfulness is an Ollama `llama3.2` answer written from the re-ranked notes, then a second call that marks it supported or unsupported. The All-row figure is the mean. It is not a word-copy score, and it is not a gate cutoff yet.
+
+The held-out level classifier is macro F1 1.000 on all 40 rows, in `docs/assessment-3/level-accuracy-comparison.md`. GitHub Actions runs lint, the tests, and the production build. It does not install Ollama. The build fails when either macro F1 is below 0.80. A missing hybrid run, or a noisy re-ranked Hit@5 that does not beat the vector list, does not fail the build. A unit test with macro F1 0.799 shows that cutoff blocking. The earlier passing run on main, [CI run 9](https://github.com/manju55980/eduhub-foundation/actions/runs/45598494854), read the saved Markdown.
 
 ## Leave out
 

@@ -315,7 +315,7 @@ describe("resumable rag seed", () => {
       replaceExisting: true,
       writeChunks: false,
       sleep: async () => undefined,
-      fetchImpl: async () => embedResponse(3),
+      fetchImpl: async () => embedResponse(3, "ollama"),
       onCache: (row) => cached.push(row.sourceKey),
       db: {
         courses: async () => ({
@@ -356,9 +356,13 @@ function geminiEmbedResponse(count: number) {
   );
 }
 
-function embedResponse(count: number) {
+function embedResponse(count: number, shape: "gemini" | "ollama" = "gemini") {
   const vector = Array.from({ length: embeddingDimensions }, () => 0.25);
-  return new Response(JSON.stringify({ embeddings: Array.from({ length: count }, () => vector) }), {
+  const embeddings =
+    shape === "gemini"
+      ? Array.from({ length: count }, () => ({ values: vector }))
+      : Array.from({ length: count }, () => vector);
+  return new Response(JSON.stringify({ embeddings }), {
     status: 200,
     headers: { "Content-Type": "application/json" },
   });

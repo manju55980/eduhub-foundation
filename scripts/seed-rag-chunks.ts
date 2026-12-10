@@ -99,7 +99,10 @@ const seedDb: RagSeedDb = {
   },
 };
 
-const cachePath = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/rag-embeddings.jsonl");
+const cachePath = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  process.env.RAG_EMBED_CACHE?.trim() || "fixtures/rag-embeddings.jsonl",
+);
 mkdirSync(dirname(cachePath), { recursive: true });
 let cacheContents = "";
 try {
@@ -111,7 +114,14 @@ const cache = parseEmbeddingCache(cacheContents);
 let newlyCached = 0;
 const runOptions = readSeedRunOptions(process.env);
 
+const geminiKey = process.env.GEMINI_API_KEY?.trim() ?? "";
+if (!geminiKey) {
+  console.error("AI is not configured.");
+  process.exit(1);
+}
+
 const result = await runRagSeed({
+  geminiKey,
   ollamaHost: env.ollamaHost,
   db: seedDb,
   fetchImpl: fetch,

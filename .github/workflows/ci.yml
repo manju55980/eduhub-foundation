@@ -28,11 +28,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Prettier runs through ESLint. Fix layout first so endOfLine "auto"
-      # and wrapping do not fail the check. Real errors still fail the next step.
-      - name: Apply Prettier formatting
-        run: npx eslint . --fix
-
       - name: Lint
         run: npm run lint
 

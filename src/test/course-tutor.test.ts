@@ -21,7 +21,7 @@ import type { TutorReader } from "../../supabase/functions/_shared/course-tutor-
 import { handleCourseTutor } from "../../supabase/functions/_shared/handle-course-tutor.ts";
 import { createMemoryThreads } from "../../supabase/functions/_shared/ai-thread.ts";
 import { embeddingRejectedMessage } from "../../supabase/functions/_shared/embeddings.ts";
-import { invalidAiMessage } from "../../supabase/functions/_shared/gemini.ts";
+import { failedAiMessage, invalidAiMessage } from "../../supabase/functions/_shared/gemini.ts";
 import { notAvailableMessage } from "../../supabase/functions/_shared/study.ts";
 
 const root = resolve(process.cwd());
@@ -59,7 +59,8 @@ function gemini(value: unknown) {
 }
 
 function ollama() {
-  return new Response(JSON.stringify({ embeddings: [Array.from({ length: 768 }, () => 0.1)] }), {
+  const vector = Array.from({ length: 768 }, () => 0.1);
+  return new Response(JSON.stringify({ embeddings: [{ values: vector }] }), {
     status: 200,
     headers: { "Content-Type": "application/json" },
   });
@@ -263,7 +264,7 @@ describe("course tutor handler", () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
       bodies.push(typeof init?.body === "string" ? init.body : "");
-      if (url.includes("/api/embed")) return ollama();
+      if (url.includes("batchEmbedContents")) return ollama();
       generates += 1;
       if (generates === 1) {
         return gemini({
@@ -325,7 +326,7 @@ describe("course tutor handler", () => {
     });
     let generates = 0;
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes("/api/embed")) return ollama();
+      if (String(input).includes("batchEmbedContents")) return ollama();
       generates += 1;
       if (generates === 1) {
         return gemini({ confidence: 0.9, lessons: [{ id: lessonId, reason: "Start" }] });
@@ -394,7 +395,7 @@ describe("course tutor handler", () => {
     const prompts: string[] = [];
     let generates = 0;
     const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
-      if (String(input).includes("/api/embed")) return ollama();
+      if (String(input).includes("batchEmbedContents")) return ollama();
       generates += 1;
       prompts.push(String(init?.body ?? ""));
       if (generates === 1) {
@@ -450,7 +451,7 @@ describe("course tutor handler", () => {
     });
     let generates = 0;
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes("/api/embed")) return ollama();
+      if (String(input).includes("batchEmbedContents")) return ollama();
       generates += 1;
       if (generates === 1) {
         return gemini({ confidence: 0.9, lessons: [{ id: lessonId, reason: "Start" }] });
@@ -487,7 +488,7 @@ describe("course tutor handler", () => {
       ],
     });
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes("/api/embed")) return ollama();
+      if (String(input).includes("batchEmbedContents")) return ollama();
       return gemini({ confidence: 0.9, lessons: [{ id: lessonId, reason: "Start" }] });
     });
     const response = await handleCourseTutor(
@@ -560,7 +561,8 @@ describe("course tutor handler", () => {
 
   it("fails closed when the embedding call fails", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes("/api/embed")) return new Response("down", { status: 500 });
+      if (String(input).includes("batchEmbedContents"))
+        return new Response("down", { status: 500 });
       return gemini({ confidence: 0.9, lessons: [{ id: lessonId, reason: "Start" }] });
     });
     const response = await handleCourseTutor(
@@ -568,6 +570,61 @@ describe("course tutor handler", () => {
       deps(fetchImpl, reader(), rateDb(true, [])),
     );
     expect(await response.json()).toEqual({ ok: false, message: embeddingRejectedMessage });
+  });
+
+  it("re-ranks this course's chunks before it keeps five", async () => {
+    const tutor = reader();
+    tutor.retrieveHybrid = async () => {
+      tutor.calls.push("hybrid");
+      return {
+        ok: true,
+        matches: [
+          {
+            id: faqId,
+            sourceType: "faq",
+            title: "FAQ",
+            body: "Addition is combining",
+            courseId: null,
+            similarity: 0.7,
+          },
+          {
+            id: chunkId,
+            sourceType: "lesson",
+            title: "Sums",
+            body: "Add numbers",
+            courseId,
+            similarity: 0.99,
+          },
+        ],
+      };
+    };
+    let generates = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      const body = typeof init?.body === "string" ? init.body : "";
+      if (url.includes("batchEmbedContents")) return ollama();
+      if (body.includes("Rank these notes")) return gemini({ ids: [chunkId, faqId] });
+      generates += 1;
+      if (generates === 1) {
+        return gemini({ confidence: 0.9, lessons: [{ id: lessonId, reason: "Start" }] });
+      }
+      return gemini({
+        confidence: 0.88,
+        verdict: "partial",
+        feedback: "The answer matches the cited lesson.",
+        citations: [chunkId],
+      });
+    });
+
+    const response = await handleCourseTutor(
+      post(requestBody),
+      deps(fetchImpl, tutor, rateDb(true, [])),
+    );
+    const body = await response.json();
+    expect(body.ok).toBe(true);
+    expect(body.context.map((chunk: { id: string }) => chunk.id)).toEqual([chunkId, faqId]);
+    expect(tutor.calls).toContain("hybrid");
+    expect(body.message).not.toBe(failedAiMessage);
   });
 });
 

@@ -52,16 +52,16 @@ The planner reply is `{ "confidence": number, "lessons": [{ "id": string, "reaso
 
 ## Retriever
 
-The retriever uses the hybrid search in `student-hybrid-rag.md`. It keeps this course’s chunks and FAQ chunks, then the first 5.
+The retriever uses the hybrid search in `student-hybrid-rag.md`. It keeps this course’s chunks and FAQ chunks, re-ranks that list with one Ollama `llama3.2` call, then keeps the first 5.
 
-The function embeds the redacted question and calls `match_knowledge` for 5 rows. A larger count still stops at 10 inside `match_knowledge`. The server then keeps a row only when:
+The function embeds the redacted question. Hybrid retrieval asks `match_knowledge` and `search_knowledge_text` for 10 rows, merges them, keeps this course and FAQ rows, and re-ranks that list. The server keeps a row only when:
 
 - `source_type` is `faq`, or
 - `source_type` is `course` or `lesson` and `course_id` is the selected course.
 
-Any other course’s chunk is dropped. A student who is not enrolled still cannot receive lesson body text, because `match_knowledge` uses the existing student select policy and this function already refused an unenrolled course.
+Any other course’s chunk is dropped before the re-rank. A student who is not enrolled still cannot receive lesson body text, because `match_knowledge` uses the existing student select policy and this function already refused an unenrolled course.
 
-An embedding failure or a `match_knowledge` error returns “The AI request failed.” The grader does not run. When no row remains, the function does not call the grader. The page says “This answer was not graded because no course evidence was found.”
+An embedding failure, a `match_knowledge` error, or a re-rank response that is not JSON returns “The AI request failed.” The grader does not run. When no row remains, the function does not call the grader. The page says “This answer was not graded because no course evidence was found.”
 
 ## Grader
 

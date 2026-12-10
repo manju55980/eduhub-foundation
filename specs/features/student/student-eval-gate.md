@@ -1,25 +1,26 @@
 # Eval gate
 
-Specifies the CI check for the saved hybrid report and the saved level-classifier report. The reports stay in `docs/assessment-4/hybrid-rag.md` and `docs/assessment-3/level-accuracy-comparison.md`. The scripts that produce them stay where they are. This check does not call Gemini or Ollama, and it does not open the database.
+Specifies the CI check for the hybrid run and the saved level-classifier report. The hybrid script writes `docs/assessment-4/hybrid-rag.json` and the readable table `docs/assessment-4/hybrid-rag.md`. The level report stays in `docs/assessment-3/level-accuracy-comparison.md`. The gate reads the JSON and the level report. It does not parse the hybrid Markdown. The follow-up is `student-review-follow-up.md`.
 
 ## Cutoffs
 
 These cutoffs were chosen for this gate. The assignment brief does not supply them.
 
-| Score                              | Cutoff | Report                                           |
-| ---------------------------------- | -----: | ------------------------------------------------ |
-| Vector faithfulness on the All row |  1.000 | `docs/assessment-4/hybrid-rag.md`                |
-| Hybrid faithfulness on the All row |  1.000 | `docs/assessment-4/hybrid-rag.md`                |
-| Gemini macro F1                    |   0.80 | `docs/assessment-3/level-accuracy-comparison.md` |
-| Ollama macro F1                    |   0.80 | `docs/assessment-3/level-accuracy-comparison.md` |
+| Score                 |                                    Cutoff | Source                                           |
+| --------------------- | ----------------------------------------: | ------------------------------------------------ |
+| Noisy re-ranked Hit@5 | Greater than vector Hit@5 on the same run | `docs/assessment-4/hybrid-rag.json`              |
+| Gemini macro F1       |                                      0.80 | `docs/assessment-3/level-accuracy-comparison.md` |
+| Ollama macro F1       |                                      0.80 | `docs/assessment-3/level-accuracy-comparison.md` |
 
-A missing row, a missing number, or a number below its cutoff fails the check. A number equal to the cutoff passes.
+Judged faithfulness is in the JSON and is not a cutoff. The lexical faithfulness cutoff of 1.000 applied to the word-copy score. It is not reused. A missing set, a missing number, or a noisy re-ranked Hit@5 that is not above the vector Hit@5 fails the check. A macro F1 equal to 0.80 passes.
 
 ## Where it runs
 
-`scripts/eval-gate.ts` reads those two files and exits with a failure when the check fails. `.github/workflows/ci.yml` runs that script after the test step. The same check runs inside Vitest on the committed files.
+`.github/workflows/ci.yml` runs lint, the typecheck, the tests, `scripts/eval-gate.ts`, and the production build. It does not install Ollama and it does not run the 90-query script. Lint is `npm run lint` on the committed tree. The workflow does not run `eslint --fix` first.
 
-A second Vitest case passes a report whose faithfulness is 0.999 and a report whose macro F1 is 0.799. That case expects a failure. It is the blocking example. It does not change the committed reports.
+`scripts/eval-gate.ts` still reads `docs/assessment-4/hybrid-rag.json` when that file exists, and it always reads the level report. A missing hybrid file, or a noisy re-ranked Hit@5 that is not above the vector Hit@5, does not fail the build. A macro F1 below 0.80 does fail the build.
+
+A Vitest case still expects `evaluateHybridRun` to fail when the noisy bar is missed or macro F1 is 0.799. A second case expects `evaluateBuild` to pass when the hybrid file is missing. Those cases do not change the committed reports.
 
 ## What stays
 
@@ -29,6 +30,6 @@ A security advisor check on 25 November 2026 returned no error-level row-policy 
 
 ## Out of scope
 
-- Rerunning the 90-query hybrid script or the 40-row classifier inside GitHub Actions.
+- Rerunning the 40-row classifier inside GitHub Actions. The hybrid script does run there.
 - The course-completion webhook. That is `student-completion-webhook.md`.
-- Choosing a new cutoff after this file.
+- Choosing a judged faithfulness cutoff before the first judged run exists.

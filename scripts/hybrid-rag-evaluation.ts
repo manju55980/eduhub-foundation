@@ -3,14 +3,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-import {
-  embeddingLiteral,
-  embedTextsWithOllama,
-} from "../supabase/functions/_shared/embeddings.ts";
-import { failedAiMessage } from "../supabase/functions/_shared/gemini.ts";
+import { embeddingLiteral, embedTextsWithRetry } from "../supabase/functions/_shared/embeddings.ts";
+import { failedAiMessage, missingAiMessage } from "../supabase/functions/_shared/gemini.ts";
+import { judgeWithGemini, rerankWithGemini } from "../supabase/functions/_shared/hybrid-judge.ts";
 import {
   answerRelevance,
-  faithfulness,
   fuseChunks,
   hybridCandidateLimit,
   hybridResultLimit,
@@ -20,6 +17,7 @@ import {
   meanScore,
   type HybridChunk,
 } from "../supabase/functions/_shared/hybrid-search.ts";
+import type { HybridRunScores } from "../supabase/functions/_shared/eval-gate.ts";
 import {
   hitAt5,
   mrrAt5,
@@ -35,6 +33,7 @@ loadLocalEnv();
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixturePath = resolve(root, "scripts/fixtures/rag-queries.json");
 const reportPath = resolve(root, "docs/assessment-4/hybrid-rag.md");
+const scorePath = resolve(root, "docs/assessment-4/hybrid-rag.json");
 
 const env = readSeedEnv(process.env);
 if (!env.ok) {
@@ -47,6 +46,11 @@ const publishableKey =
   "";
 if (!publishableKey || isServiceRoleKey(publishableKey)) {
   console.error("The publishable key is required so retrieval runs with RLS.");
+  process.exit(1);
+}
+const geminiKey = process.env.GEMINI_API_KEY?.trim() ?? "";
+if (!geminiKey) {
+  console.error(missingAiMessage);
   process.exit(1);
 }
 
@@ -62,12 +66,14 @@ const batchSize = 8;
 for (let index = 0; index < queries.length; index += batchSize) {
   if (index > 0) await delay(1000);
   const batch = queries.slice(index, index + batchSize);
-  const embedded = await embedTextsWithOllama(
+  const embedded = await embedTextsWithRetry(
     {
-      host: env.ollamaHost,
+      apiKey: geminiKey,
       texts: batch.map((query) => query.query),
       taskType: "RETRIEVAL_QUERY",
       maxAttempts: 1,
+      baseDelayMs: 0,
+      sleep: delay,
     },
     fetch,
   );
@@ -95,8 +101,10 @@ for (let index = 0; index < queries.length; index += batchSize) {
   }
 }
 
+const scores = summarize(rows);
 mkdirSync(dirname(reportPath), { recursive: true });
-writeFileSync(reportPath, renderReport(rows), "utf8");
+writeFileSync(reportPath, renderReport(scores), "utf8");
+writeFileSync(scorePath, `${JSON.stringify(scores, null, 2)}\n`, "utf8");
 console.log(`Wrote ${rows.length} queries to docs/assessment-4/hybrid-rag.md.`);
 
 type QueryScore = {
@@ -104,12 +112,14 @@ type QueryScore = {
   expected: string[];
   vectorHits: RagHit[];
   hybridHits: RagHit[];
+  rerankedHits: RagHit[];
   vectorKeys: string[];
   hybridKeys: string[];
-  vectorFaithfulness: number;
-  hybridFaithfulness: number;
+  rerankedKeys: string[];
   vectorRelevance: number;
   hybridRelevance: number;
+  judgedFaithfulness: number;
+  rerankedRelevance: number;
 };
 
 async function scoreQuery(client: SupabaseClient, query: RagEvalQuery, vector: number[]) {
@@ -126,32 +136,45 @@ async function scoreQuery(client: SupabaseClient, query: RagEvalQuery, vector: n
   });
   const text = textRows.ok ? textRows.rows : [];
   const fused = fuseChunks(vectorRows.rows, text, keywords);
+  const reranked = await rerankWithGemini({
+    apiKey: geminiKey,
+    query: query.query,
+    chunks: fused.slice(0, hybridCandidateLimit),
+    fetchImpl: fetch,
+  });
+  if (!reranked.ok) return reranked;
+  const ranked = reranked.chunks.slice(0, hybridResultLimit);
+  const judged = await judgeWithGemini({
+    apiKey: geminiKey,
+    query: query.query,
+    chunks: ranked,
+    fetchImpl: fetch,
+  });
+  if (!judged.ok) return judged;
+  const vectorTop = vectorRows.rows.slice(0, hybridResultLimit);
+  const hybridTop = fused.slice(0, hybridResultLimit);
   return {
     ok: true as const,
     row: {
       set: query.set,
       expected: query.expected_source_keys,
-      vectorHits: toHits(vectorRows.rows).slice(0, hybridResultLimit),
-      hybridHits: toHits(fused).slice(0, hybridResultLimit),
-      vectorKeys: sourceKeys(vectorRows.rows).slice(0, hybridResultLimit),
-      hybridKeys: sourceKeys(fused).slice(0, hybridResultLimit),
-      vectorFaithfulness: scoreAnswer(query.query, vectorRows.rows.slice(0, hybridResultLimit))
-        .faithfulness,
-      hybridFaithfulness: scoreAnswer(query.query, fused.slice(0, hybridResultLimit)).faithfulness,
-      vectorRelevance: scoreAnswer(query.query, vectorRows.rows.slice(0, hybridResultLimit))
-        .relevance,
-      hybridRelevance: scoreAnswer(query.query, fused.slice(0, hybridResultLimit)).relevance,
+      vectorHits: toHits(vectorTop),
+      hybridHits: toHits(hybridTop),
+      rerankedHits: toHits(ranked),
+      vectorKeys: sourceKeys(vectorTop),
+      hybridKeys: sourceKeys(hybridTop),
+      rerankedKeys: sourceKeys(ranked),
+      vectorRelevance: lexicalRelevance(query.query, vectorTop),
+      hybridRelevance: lexicalRelevance(query.query, hybridTop),
+      judgedFaithfulness: judged.faithfulness,
+      rerankedRelevance: answerRelevance(query.query, judged.answer),
     },
   };
 }
 
-function scoreAnswer(query: string, rows: HybridChunk[]) {
+function lexicalRelevance(query: string, rows: HybridChunk[]) {
   const contexts = rows.map((row) => `${row.title ?? ""} ${row.body ?? ""}`.trim()).filter(Boolean);
-  const answer = lexicalAnswer(query, contexts);
-  return {
-    faithfulness: faithfulness(answer, contexts),
-    relevance: answerRelevance(query, answer),
-  };
+  return answerRelevance(query, lexicalAnswer(query, contexts));
 }
 
 async function readRows(
@@ -198,39 +221,65 @@ function toHits(rows: HybridChunk[]): RagHit[] {
   }));
 }
 
-function renderReport(rows: QueryScore[]) {
-  const sets: Array<RagEvalQuery["set"] | "all"> = ["matching", "noisy", "extreme", "all"];
+function summarize(rows: QueryScore[]): HybridRunScores {
+  const sets = ["matching", "noisy", "extreme", "all"] as const;
+  const scores = {} as HybridRunScores;
+  for (const set of sets) {
+    const group = set === "all" ? rows : rows.filter((row) => row.set === set);
+    scores[set] = {
+      queries: group.length,
+      vectorHitAt5: hitAt5(asHits(group, "vector")),
+      hybridHitAt5: hitAt5(asHits(group, "hybrid")),
+      rerankedHitAt5: hitAt5(asHits(group, "reranked")),
+      vectorMrrAt5: mrrAt5(asHits(group, "vector")),
+      hybridMrrAt5: mrrAt5(asHits(group, "hybrid")),
+      rerankedMrrAt5: mrrAt5(asHits(group, "reranked")),
+      vectorPrecision: meanContextPrecision(asKeys(group, "vector")),
+      hybridPrecision: meanContextPrecision(asKeys(group, "hybrid")),
+      rerankedPrecision: meanContextPrecision(asKeys(group, "reranked")),
+      judgedFaithfulness: meanScore(group.map((row) => row.judgedFaithfulness)),
+      vectorRelevance: meanScore(group.map((row) => row.vectorRelevance)),
+      hybridRelevance: meanScore(group.map((row) => row.hybridRelevance)),
+      rerankedRelevance: meanScore(group.map((row) => row.rerankedRelevance)),
+    };
+  }
+  return scores;
+}
+
+function renderReport(scores: HybridRunScores) {
   const lines = [
     "# Hybrid retrieval",
     "",
-    "Same 90 queries as `docs/assessment-2/rag-evaluation.md`. Vector is the first 5 rows from `match_knowledge`. Hybrid is the first 5 rows after the rank merge with `search_knowledge_text`.",
+    "Same 90 queries as `docs/assessment-2/rag-evaluation.md`. Vector is the first 5 rows from `match_knowledge`. Hybrid is the first 5 rows after the rank merge with `search_knowledge_text`. Re-ranked is the first 5 rows after one Gemini call orders that merged list.",
     "",
-    "Faithfulness and answer relevance use an answer copied from the retrieved text. They are lexical stand-ins, not a model judge. Context precision is the average precision of the expected key inside the top 5.",
+    "Judged faithfulness is a Gemini answer written from the re-ranked notes, then a second call that marks the answer supported or unsupported. The figure is the mean of those scores. Context precision stays the average precision of the expected key inside the top 5. The build does not fail on this file.",
     "",
-    "| Set | Queries | Vector Hit@5 | Hybrid Hit@5 | Vector MRR@5 | Hybrid MRR@5 | Vector precision | Hybrid precision | Vector faithfulness | Hybrid faithfulness | Vector relevance | Hybrid relevance |",
-    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    "| Set | Queries | Vector Hit@5 | Hybrid Hit@5 | Re-ranked Hit@5 | Vector MRR@5 | Hybrid MRR@5 | Re-ranked MRR@5 | Vector precision | Hybrid precision | Re-ranked precision | Judged faithfulness | Vector relevance | Hybrid relevance | Re-ranked relevance |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
-  for (const set of sets) {
-    const group = set === "all" ? rows : rows.filter((row) => row.set === set);
+  for (const set of ["matching", "noisy", "extreme", "all"] as const) {
+    const row = scores[set];
     lines.push(
-      `| ${label(set)} | ${group.length} | ${fmt(hitAt5(asHits(group, "vector")))} | ${fmt(hitAt5(asHits(group, "hybrid")))} | ${fmt(mrrAt5(asHits(group, "vector")))} | ${fmt(mrrAt5(asHits(group, "hybrid")))} | ${fmt(meanContextPrecision(asKeys(group, "vector")))} | ${fmt(meanContextPrecision(asKeys(group, "hybrid")))} | ${fmt(meanScore(group.map((row) => row.vectorFaithfulness)))} | ${fmt(meanScore(group.map((row) => row.hybridFaithfulness)))} | ${fmt(meanScore(group.map((row) => row.vectorRelevance)))} | ${fmt(meanScore(group.map((row) => row.hybridRelevance)))} |`,
+      `| ${label(set)} | ${row.queries} | ${fmt(row.vectorHitAt5)} | ${fmt(row.hybridHitAt5)} | ${fmt(row.rerankedHitAt5)} | ${fmt(row.vectorMrrAt5)} | ${fmt(row.hybridMrrAt5)} | ${fmt(row.rerankedMrrAt5)} | ${fmt(row.vectorPrecision)} | ${fmt(row.hybridPrecision)} | ${fmt(row.rerankedPrecision)} | ${fmt(row.judgedFaithfulness)} | ${fmt(row.vectorRelevance)} | ${fmt(row.hybridRelevance)} | ${fmt(row.rerankedRelevance)} |`,
     );
   }
   lines.push("");
   return lines.join("\n");
 }
 
-function asHits(rows: QueryScore[], kind: "vector" | "hybrid") {
+function asHits(rows: QueryScore[], kind: "vector" | "hybrid" | "reranked") {
+  const field = { vector: "vectorHits", hybrid: "hybridHits", reranked: "rerankedHits" } as const;
   return rows.map((row) => ({
     expected: row.expected,
-    hits: kind === "vector" ? row.vectorHits : row.hybridHits,
+    hits: row[field[kind]],
   }));
 }
 
-function asKeys(rows: QueryScore[], kind: "vector" | "hybrid") {
+function asKeys(rows: QueryScore[], kind: "vector" | "hybrid" | "reranked") {
+  const field = { vector: "vectorKeys", hybrid: "hybridKeys", reranked: "rerankedKeys" } as const;
   return rows.map((row) => ({
     expected: row.expected,
-    sourceKeys: kind === "vector" ? row.vectorKeys : row.hybridKeys,
+    sourceKeys: row[field[kind]],
   }));
 }
 

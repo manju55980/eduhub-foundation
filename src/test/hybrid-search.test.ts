@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  judgeRetrievedAnswer,
+  rerankWithOllama,
+} from "../../supabase/functions/_shared/hybrid-judge.ts";
+import {
   answerRelevance,
+  applyRerankOrder,
   contextPrecision,
   faithfulness,
   fuseChunks,
   keywordQuery,
   lexicalAnswer,
+  parseJudgeVerdict,
+  parseRerankIds,
   type HybridChunk,
 } from "../../supabase/functions/_shared/hybrid-search.ts";
 
@@ -47,5 +54,64 @@ describe("hybrid search", () => {
     ]);
     expect(faithfulness(answer, ["Prompt engineering starts with a clear task."])).toBe(1);
     expect(answerRelevance("prompt engineering", answer)).toBe(1);
+  });
+
+  it("keeps an omitted chunk after the ids the model returned", () => {
+    const chunks = [chunk("a", "A"), chunk("b", "B"), chunk("c", "C")];
+    expect(parseRerankIds({ ids: ["b", "b"] })).toEqual(["b", "b"]);
+    expect(applyRerankOrder(chunks, ["b"]).map((row) => row.id)).toEqual(["b", "a", "c"]);
+    expect(parseRerankIds({ ids: [1] })).toBeNull();
+    expect(parseJudgeVerdict({ verdict: "supported" })).toBe(1);
+    expect(parseJudgeVerdict({ verdict: "unsupported" })).toBe(0);
+    expect(parseJudgeVerdict({ verdict: "maybe" })).toBeNull();
+  });
+});
+
+describe("ollama re-ranker and judge", () => {
+  function chat(content: string, status = 200) {
+    return new Response(JSON.stringify({ message: { content } }), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  it("orders chunks from the model ids", async () => {
+    const fetchImpl = async () => chat(JSON.stringify({ ids: ["b", "a"] }));
+    const ranked = await rerankWithOllama({
+      host: "http://127.0.0.1:11434",
+      query: "prompt",
+      chunks: [chunk("a", "A"), chunk("b", "B")],
+      fetchImpl,
+    });
+    expect(ranked.ok).toBe(true);
+    if (ranked.ok) expect(ranked.chunks.map((row) => row.id)).toEqual(["b", "a"]);
+  });
+
+  it("fails when the re-rank response is not JSON", async () => {
+    const ranked = await rerankWithOllama({
+      host: "http://127.0.0.1:11434",
+      query: "prompt",
+      chunks: [chunk("a", "A"), chunk("b", "B")],
+      fetchImpl: async () => chat("not json"),
+    });
+    expect(ranked).toEqual({ ok: false, message: "The AI request failed." });
+  });
+
+  it("scores a supported answer from the judge JSON", async () => {
+    const replies = [
+      JSON.stringify({ answer: "A prompt states the task." }),
+      JSON.stringify({ verdict: "supported" }),
+    ];
+    const judged = await judgeRetrievedAnswer({
+      host: "http://127.0.0.1:11434",
+      query: "What is a prompt?",
+      chunks: [chunk("a", "Prompt", "A prompt states the task.")],
+      fetchImpl: async () => chat(replies.shift() ?? ""),
+    });
+    expect(judged).toEqual({
+      ok: true,
+      faithfulness: 1,
+      answer: "A prompt states the task.",
+    });
   });
 });

@@ -17,26 +17,26 @@ The shared merge is `fuseChunks` in `supabase/functions/_shared/hybrid-search.ts
 
 The keyword query sent to the text function is those words joined by `or`, at most 8 words. A text-search error leaves the vector list in place. A vector error stops the search.
 
-The course tutor filters the merged rows to this course’s chunks and FAQ chunks, then keeps 5. The learning-assistant catalogue search keeps the first 5 merged rows and does not filter to one course.
+The course tutor filters the merged rows to this course’s chunks and FAQ chunks. Catalogue search keeps the merged list. Both then call `rerankWithOllama` in `supabase/functions/_shared/hybrid-judge.ts`: one Ollama `llama3.2` chat call, temperature 0, returns ids in relevance order. A chunk the model omits stays after those ids, in merge order. A response that is not JSON fails the search with “The AI request failed.” Each caller then keeps 5. The follow-up is `student-review-follow-up.md`.
 
 ## Scores
 
 `scripts/hybrid-rag-evaluation.ts` uses the same 90 queries as `scripts/fixtures/rag-queries.json`. It embeds them with local Ollama, calls both functions as a student, and writes `docs/assessment-4/hybrid-rag.md`. It does not overwrite the Assessment 2 report.
 
-Hit@5 and MRR@5 use the same definitions as `student-rag-evaluation.md`, once for the vector list and once for the merged list.
+Hit@5 and MRR@5 use the same definitions as `student-rag-evaluation.md`, once for the vector list, once for the merged list, and once for the re-ranked list.
 
-The other three scores are lexical stand-ins for a RAGAS judge. They do not call Gemini.
+Context precision and answer relevance stay lexical. Faithfulness in the report is an Ollama `llama3.2` judge of an answer written from the re-ranked top 5. The script also writes `docs/assessment-4/hybrid-rag.json`. It does not call Gemini. The lexical helpers below stay for the unit tests.
 
-| Score             | Definition                                                                                                                                                                                           |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Context precision | For a query with an expected key, the average of `relevant so far / rank` at each relevant row in the top 5. A query with no expected key is left out.                                               |
-| Faithfulness      | The answer is the context sentences that share a query word, or the first two sentences when none do. A sentence is supported when every word of 4 or more characters appears in the retrieved text. |
-| Answer relevance  | The share of query words of 4 or more characters that also appear in that answer.                                                                                                                    |
+| Score             | Definition                                                                                                                                                                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Context precision | For a query with an expected key, the average of `relevant so far / rank` at each relevant row in the top 5. A query with no expected key is left out.                                        |
+| Faithfulness      | The re-ranked report scores 1 when the Ollama judge returns `supported` and 0 when it returns `unsupported`. The All-row figure is the mean. The lexical word-copy helper is not that column. |
+| Answer relevance  | The share of query words of 4 or more characters that also appear in the answer. On the re-ranked list the answer is the model’s answer.                                                      |
 
-The answer is copied from the retrieved text, so faithfulness stays high when the top row has text. The comparison that can move is Hit@5, MRR@5, and context precision.
+The comparison the review asked to move is noisy Hit@5: the re-ranked list must beat the vector list on the same run.
 
 ## Out of scope
 
-- A new embedding model, a cross-encoder, or a Gemini re-ranker.
+- A new embedding model, a cross-encoder package, or a Gemini re-ranker. The Ollama re-ranker is the follow-up above.
 - Changing the stored 768-dimension vectors.
-- The CI gate. That stays in the Assessment 4 brief until a threshold is chosen.
+- The judged faithfulness cutoff. That waits for the first judged run. The noisy Hit@5 bar is in `student-eval-gate.md`.

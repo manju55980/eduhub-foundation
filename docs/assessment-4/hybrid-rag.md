@@ -1,5 +1,7 @@
 # Hybrid retrieval
 
+This table is the 7 December 2026 rank merge, before the re-ranker. The next `scripts/hybrid-rag-evaluation.ts` run replaces this file and writes `hybrid-rag.json`. The gate reads the JSON.
+
 Same 90 queries as `docs/assessment-2/rag-evaluation.md`. Vector is the first 5 rows from `match_knowledge`. Hybrid is the first 5 rows after the rank merge with `search_knowledge_text`.
 
 Faithfulness and answer relevance use an answer copied from the retrieved text. They are lexical stand-ins, not a model judge. Context precision is the average precision of the expected key inside the top 5.

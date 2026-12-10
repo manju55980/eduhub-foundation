@@ -2,6 +2,7 @@ import { hashBody, type CachedEmbedding } from "./embedding-cache.ts";
 import {
   defaultOllamaHost,
   embedTextsWithOllama,
+  embedTextsWithRetry,
   l2Normalize,
   ollamaHostFromEnv,
 } from "./embeddings.ts";
@@ -151,6 +152,7 @@ export async function runRagSeed(options: {
     const resolved = await resolveBatch(batch, hashes, {
       cache,
       onCache: options.onCache,
+      geminiKey: options.geminiKey,
       ollamaHost: options.ollamaHost ?? defaultOllamaHost,
       maxAttempts,
       delayMs,
@@ -185,6 +187,7 @@ async function resolveBatch(
   options: {
     cache: Map<string, CachedEmbedding> | undefined;
     onCache: ((row: CachedEmbedding) => void) | undefined;
+    geminiKey?: string;
     ollamaHost: string;
     maxAttempts: number;
     delayMs: number;
@@ -215,17 +218,30 @@ async function resolveBatch(
   }
 
   if (missing.length > 0) {
-    const vectors = await embedTextsWithOllama(
-      {
-        host: options.ollamaHost,
-        texts: missing.map((chunk) => chunk.body),
-        taskType: "RETRIEVAL_DOCUMENT",
-        maxAttempts: options.maxAttempts,
-        baseDelayMs: options.delayMs,
-        sleep: options.sleep,
-      },
-      options.fetchImpl,
-    );
+    const texts = missing.map((chunk) => chunk.body);
+    const vectors = options.geminiKey?.trim()
+      ? await embedTextsWithRetry(
+          {
+            apiKey: options.geminiKey,
+            texts,
+            taskType: "RETRIEVAL_DOCUMENT",
+            maxAttempts: options.maxAttempts,
+            baseDelayMs: options.delayMs,
+            sleep: options.sleep,
+          },
+          options.fetchImpl,
+        )
+      : await embedTextsWithOllama(
+          {
+            host: options.ollamaHost,
+            texts,
+            taskType: "RETRIEVAL_DOCUMENT",
+            maxAttempts: options.maxAttempts,
+            baseDelayMs: options.delayMs,
+            sleep: options.sleep,
+          },
+          options.fetchImpl,
+        );
     if (!vectors.ok) return { ok: false, message: vectors.message, fetched: true };
     for (let index = 0; index < missing.length; index += 1) {
       const chunk = missing[index];

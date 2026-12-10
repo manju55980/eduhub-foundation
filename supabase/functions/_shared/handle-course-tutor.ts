@@ -25,7 +25,8 @@ import {
 import {
   embeddingLiteral,
   embeddingRejectedMessage,
-  embedTextsWithOllama,
+  embedTexts,
+  ollamaEmbedTimeoutMs,
   withGeminiTimeout,
 } from "./embeddings.ts";
 import { enforceAiRateLimit, type AiRateDb } from "./ai-rate-limit.ts";
@@ -38,9 +39,16 @@ import {
   type AiTurnWrite,
   type ThreadMessage,
 } from "./ai-thread.ts";
-import { keywordQuery } from "./hybrid-search.ts";
+import { rerankWithGemini } from "./hybrid-judge.ts";
+import { hybridCandidateLimit, keywordQuery } from "./hybrid-search.ts";
 import { authorizeTool, isToolShaped, noToolAllowlist, toolName } from "./guardrails.ts";
-import { completeChat, geminiFallbackModel, invalidAiMessage, missingAiMessage } from "./gemini.ts";
+import {
+  completeChat,
+  failedAiMessage,
+  geminiFallbackModel,
+  invalidAiMessage,
+  missingAiMessage,
+} from "./gemini.ts";
 import { emptyResponse, jsonResponse } from "./http.ts";
 import { notAvailableMessage } from "./study.ts";
 import { resolveUserClient } from "./user-client.ts";
@@ -161,18 +169,17 @@ export async function handleCourseTutor(
     return jsonResponse({ ok: true, refused: true, message: lowConfidencePlanMessage });
   }
 
-  const embedded = await embedTextsWithOllama(
+  const retrieval = retrievalQuery({
+    courseTitle: course.course.title,
+    plan: plan.plan,
+    question: focus,
+  });
+  const embedded = await embedTexts(
     {
-      host: deps.ollamaHost,
-      texts: [
-        retrievalQuery({
-          courseTitle: course.course.title,
-          plan: plan.plan,
-          question: focus,
-        }),
-      ],
+      apiKey: deps.geminiKey,
+      texts: [retrieval],
       taskType: "RETRIEVAL_QUERY",
-      maxAttempts: 1,
+      timeoutMs: ollamaEmbedTimeoutMs,
     },
     deps.fetchImpl,
   );
@@ -180,21 +187,23 @@ export async function handleCourseTutor(
   const values = embedded.vectors[0];
   if (!values) return jsonResponse({ ok: false, message: embeddingRejectedMessage });
 
-  const queryText = keywordQuery(
-    retrievalQuery({
-      courseTitle: course.course.title,
-      plan: plan.plan,
-      question: focus,
-    }),
-  );
   const found = deps.reader.retrieveHybrid
-    ? await deps.reader.retrieveHybrid(embeddingLiteral(values), queryText)
+    ? await deps.reader.retrieveHybrid(embeddingLiteral(values), keywordQuery(retrieval))
     : await deps.reader.matchKnowledge(embeddingLiteral(values));
   if (!found.ok) return jsonResponse({ ok: false, message: found.message });
 
-  const context = toTutorContext(
-    keepTutorChunks(found.matches, parsed.courseId).slice(0, tutorMatchCount),
-  );
+  const visible = keepTutorChunks(found.matches, parsed.courseId);
+  const ranked = deps.reader.retrieveHybrid
+    ? await rerankWithGemini({
+        apiKey: deps.geminiKey,
+        query: retrieval,
+        chunks: visible.slice(0, hybridCandidateLimit),
+        fetchImpl: deps.fetchImpl,
+      })
+    : { ok: true as const, chunks: visible };
+  if (!ranked.ok) return jsonResponse({ ok: false, message: failedAiMessage });
+
+  const context = toTutorContext(ranked.chunks.slice(0, tutorMatchCount));
   if (context.length === 0) {
     const blocked = await saveTurn({
       userContent: tutorUserContent(parsed),

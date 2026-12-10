@@ -102,7 +102,7 @@ describe("latest published course", () => {
   it("answers a latest-category question without catalogue search", async () => {
     const calls: string[] = [];
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-      if (String(input).includes("/api/embed")) throw new Error("embed should not run");
+      if (String(input).includes("batchEmbedContents")) throw new Error("embed should not run");
       const next = responses.shift();
       if (!next) throw new Error("unexpected model call");
       return next;
@@ -207,7 +207,7 @@ describe("latest published course", () => {
     expect(calls).toContain("latestPublished");
     expect(calls).not.toContain("match");
     expect(fetchImpl).not.toHaveBeenCalledWith(
-      expect.stringContaining("/api/embed"),
+      expect.stringContaining("batchEmbedContents"),
       expect.anything(),
     );
   });

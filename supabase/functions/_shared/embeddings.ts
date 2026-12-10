@@ -146,6 +146,7 @@ export async function embedTexts(
     apiKey: string | undefined;
     texts: string[];
     taskType: EmbeddingTask;
+    timeoutMs?: number;
   },
   fetchImpl: typeof fetch,
 ): Promise<
@@ -156,7 +157,7 @@ export async function embedTexts(
   if (!apiKey) return { ok: false, message: missingAiMessage, kind: "fatal", retryAfterMs: null };
   if (options.texts.length === 0) return { ok: true, vectors: [] };
 
-  const timeout = startTimeout(embeddingTimeoutMs);
+  const timeout = startTimeout(options.timeoutMs ?? embeddingTimeoutMs);
   let response: Response;
   try {
     response = await fetchImpl(embedUrl, {

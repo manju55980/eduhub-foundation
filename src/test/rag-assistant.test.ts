@@ -346,12 +346,12 @@ describe("learning assistant", () => {
       post({ messages: [{ role: "user", content: "Find algebra" }] }),
       deps(searchReader, async (input, init) => {
         const url = String(input);
-        if (url.includes("/api/embed")) {
+        if (url.includes("batchEmbedContents")) {
           embedBodies.push(JSON.parse(String(init?.body)));
-          return new Response(
-            JSON.stringify({ embeddings: [Array.from({ length: 768 }, () => 0.5)] }),
-            { status: 200 },
-          );
+          const vector = Array.from({ length: 768 }, () => 0.5);
+          return new Response(JSON.stringify({ embeddings: [{ values: vector }] }), {
+            status: 200,
+          });
         }
         const next = responses.shift();
         if (!next) throw new Error("unexpected model call");
@@ -361,8 +361,14 @@ describe("learning assistant", () => {
     const body = await response.json();
     expect(body.courses).toEqual([{ id: courseId, title: "Algebra" }]);
     expect(embedBodies[0]).toMatchObject({
-      model: "nomic-embed-text",
-      input: ["search_query: algebra"],
+      requests: [
+        {
+          model: "models/gemini-embedding-001",
+          content: { parts: [{ text: "algebra" }] },
+          taskType: "RETRIEVAL_QUERY",
+          outputDimensionality: 768,
+        },
+      ],
     });
     expect(searchReader.calls).toContain("match");
     expect(searchReader.calls).not.toContain("lessons");
@@ -476,7 +482,7 @@ describe("learning assistant", () => {
       const response = handleAgent(
         post({ messages: [{ role: "user", content: "Find algebra" }] }),
         deps(searchReader, async (input, init) => {
-          if (String(input).includes("/api/embed")) return embedResponse();
+          if (String(input).includes("batchEmbedContents")) return embedResponse();
           chats += 1;
           if (chats === 1) await wait(embeddingTimeoutMs + 1_000, init?.signal);
           if (chats === 1) return routeReply("tutor");
@@ -523,7 +529,7 @@ describe("learning assistant", () => {
       const response = handleAgent(
         post({ messages: [{ role: "user", content: "Find algebra" }] }),
         deps(searchReader, async (input, init) => {
-          if (!String(input).includes("/api/embed")) {
+          if (!String(input).includes("batchEmbedContents")) {
             chats += 1;
             if (chats === 1) return routeReply("tutor");
             return chats === 2 ? searchReply() : answerReply();
@@ -589,9 +595,8 @@ function answerReply() {
 }
 
 function embedResponse() {
-  return new Response(JSON.stringify({ embeddings: [Array.from({ length: 768 }, () => 0.5)] }), {
-    status: 200,
-  });
+  const vector = Array.from({ length: 768 }, () => 0.5);
+  return new Response(JSON.stringify({ embeddings: [{ values: vector }] }), { status: 200 });
 }
 
 function wait(ms: number, signal?: AbortSignal | null) {

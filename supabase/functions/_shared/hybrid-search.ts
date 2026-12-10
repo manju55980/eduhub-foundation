@@ -129,6 +129,46 @@ export function meanScore(values: number[]) {
   return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
+export function parseRerankIds(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const ids = (value as { ids?: unknown }).ids;
+  if (!Array.isArray(ids)) return null;
+  if (!ids.every((id) => typeof id === "string" && id.trim().length > 0)) return null;
+  return ids.map((id) => id.trim());
+}
+
+export function applyRerankOrder<T extends { id: string }>(chunks: T[], ids: string[]) {
+  const byId = new Map(chunks.map((chunk) => [chunk.id, chunk]));
+  const used = new Set<string>();
+  const ordered: T[] = [];
+  for (const id of ids) {
+    const chunk = byId.get(id);
+    if (!chunk || used.has(id)) continue;
+    used.add(id);
+    ordered.push(chunk);
+  }
+  for (const chunk of chunks) {
+    if (!used.has(chunk.id)) ordered.push(chunk);
+  }
+  return ordered;
+}
+
+export function parseJudgedAnswer(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const answer = (value as { answer?: unknown }).answer;
+  if (typeof answer !== "string") return null;
+  const trimmed = answer.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function parseJudgeVerdict(value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const verdict = (value as { verdict?: unknown }).verdict;
+  if (verdict === "supported") return 1;
+  if (verdict === "unsupported") return 0;
+  return null;
+}
+
 function sentencesOf(text: string) {
   return text
     .split(/(?<=[.!?])\s+/)
