@@ -187,7 +187,7 @@ async function resolveBatch(
   options: {
     cache: Map<string, CachedEmbedding> | undefined;
     onCache: ((row: CachedEmbedding) => void) | undefined;
-    geminiKey?: string;
+    geminiKey?: string | undefined;
     ollamaHost: string;
     maxAttempts: number;
     delayMs: number;
